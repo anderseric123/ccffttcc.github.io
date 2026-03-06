@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CFTC 黄金非商业净持仓 vs COMEX 价格</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #111827;
+      --panel-soft: #1f2937;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #60a5fa;
+      --good: #ef4444;
+      --bad: #22c55e;
+      --warn: #f59e0b;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      background: linear-gradient(120deg, #0b1220, #111827);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 20px;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+
+    .card {
+      background: rgba(17, 24, 39, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    p { margin: 6px 0; color: var(--muted); }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+      align-items: end;
+    }
+
+    .control-group {
+      background: var(--panel-soft);
+      border-radius: 10px;
+      padding: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    .control-group label {
+      display: block;
+      margin-bottom: 6px;
+      color: #cbd5e1;
+      font-size: 13px;
+    }
+
+    input[type="file"], button {
+      width: 100%;
+      color: var(--text);
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: #0b1220;
+      padding: 8px;
+      font-size: 14px;
+    }
+
+    button {
+      cursor: pointer;
+      background: #1e3a8a;
+      border-color: #3b82f6;
+      transition: background 0.15s ease;
+    }
+
+    button:hover { background: #1d4ed8; }
+
+    .playbar {
+      display: grid;
+      grid-template-columns: 120px 1fr auto;
+      gap: 10px;
+      align-items: center;
+      margin-top: 8px;
+    }
+
+    input[type="range"] { width: 100%; }
+    .badge {
+      background: rgba(96, 165, 250, 0.15);
+      color: #93c5fd;
+      border: 1px solid rgba(96, 165, 250, 0.4);
+      border-radius: 999px;
+      font-size: 12px;
+      padding: 3px 10px;
+      white-space: nowrap;
+    }
+
+    #chart {
+      height: 620px;
+      width: 100%;
+    }
+
+    .legend-note {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>黄金“聪明钱”拥挤度追踪（CFTC Non-Commercial vs COMEX Gold）</h1>
+      <p>逻辑：净持仓 = 非商业多头 - 非商业空头；价格与净持仓双轴联动；滚动52周百分位识别拥挤极值（>95% 超买，<5% 超卖）。</p>
+      <div class="controls">
+        <div class="control-group">
+          <label>上传 CFTC 数据（含日期、非商业多头、非商业空头）</label>
+          <input id="cftcFile" type="file" accept=".xlsx,.xls,.csv" />
+        </div>
+        <div class="control-group">
+          <label>上传 COMEX 黄金价格数据（含日期、收盘价）</label>
+          <input id="priceFile" type="file" accept=".xlsx,.xls,.csv" />
+        </div>
+        <div class="control-group">
+          <label>&nbsp;</label>
+          <button id="loadBtn">加载并绘图</button>
+        </div>
+      </div>
+
+      <div class="playbar">
+        <button id="playBtn">▶ 播放</button>
+        <input id="progress" type="range" min="0" max="100" value="100" />
+        <span id="status" class="badge">尚未加载数据</span>
+      </div>
+
+      <div class="legend-note">
+        <span><i class="dot" style="background:#f59e0b"></i>价格（左轴）</span>
+        <span><i class="dot" style="background:#ef4444"></i>净多头柱（右轴）</span>
+        <span><i class="dot" style="background:#22c55e"></i>净空头柱（右轴）</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div id="chart"></div>
+    </div>
+  </div>
+
+  <script>
+    const cftcInput = document.getElementById('cftcFile');
+    const priceInput = document.getElementById('priceFile');
+    const loadBtn = document.getElementById('loadBtn');
+    const playBtn = document.getElementById('playBtn');
+    const progress = document.getElementById('progress');
+    const statusEl = document.getElementById('status');
+
+    const chart = echarts.init(document.getElementById('chart'));
+
+    let mergedData = [];
+    let timer = null;
+
+    const pickColumn = (headers, patterns) => {
+      for (const p of patterns) {
+        const found = headers.find((h) => p.test(String(h || '').trim()));
+        if (found) return found;
+      }
+      return null;
+    };
+
+    const toDateKey = (v) => {
+      if (v == null || v === '') return null;
+      if (typeof v === 'number') {
+        const excelEpoch = new Date(Date.UTC(1899, 11, 30));
+        const date = new Date(excelEpoch.getTime() + v * 86400000);
+        return date.toISOString().slice(0, 10);
+      }
+      const d = new Date(v);
+      if (Number.isNaN(d.getTime())) return null;
+      return d.toISOString().slice(0, 10);
+    };
+
+    const toNumber = (v) => {
+      if (v == null || v === '') return null;
+      if (typeof v === 'number') return v;
+      const n = Number(String(v).replace(/,/g, ''));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    async function readSheet(file) {
+      const data = await file.arrayBuffer();
+      const wb = XLSX.read(data, { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      return XLSX.utils.sheet_to_json(sheet, { defval: null });
+    }
+
+    function computePercentile(windowVals, currentVal) {
+      const sorted = [...windowVals].sort((a, b) => a - b);
+      let count = 0;
+      for (const x of sorted) {
+        if (x <= currentVal) count += 1;
+      }
+      return sorted.length ? (count / sorted.length) * 100 : null;
+    }
+
+    function buildSeries(data, endIndex) {
+      const sliced = data.slice(0, endIndex + 1);
+      const x = sliced.map((d) => d.date);
+      const price = sliced.map((d) => d.close);
+      const netLong = sliced.map((d) => d.net >= 0 ? d.net : 0);
+      const netShort = sliced.map((d) => d.net < 0 ? d.net : 0);
+
+      const overboughtMarks = [];
+      const oversoldMarks = [];
+      sliced.forEach((d) => {
+        if (d.percentile >= 95) {
+          overboughtMarks.push({
+            name: '超买',
+            coord: [d.date, d.close],
+            value: '超买',
+            itemStyle: { color: '#ef4444' },
+            label: { formatter: '超买', color: '#ef4444', position: 'top' }
+          });
+        }
+        if (d.percentile <= 5) {
+          oversoldMarks.push({
+            name: '超卖',
+            coord: [d.date, d.close],
+            value: '超卖',
+            itemStyle: { color: '#22c55e' },
+            label: { formatter: '超卖', color: '#22c55e', position: 'bottom' }
+          });
+        }
+      });
+
+      return {
+        x,
+        price,
+        netLong,
+        netShort,
+        overboughtMarks,
+        oversoldMarks
+      };
+    }
+
+    function render(endIndex = mergedData.length - 1) {
+      if (!mergedData.length) return;
+      const { x, price, netLong, netShort, overboughtMarks, oversoldMarks } = buildSeries(mergedData, endIndex);
+      const last = mergedData[endIndex];
+      statusEl.textContent = `${last.date} | 净持仓: ${last.net.toLocaleString()} | 百分位: ${last.percentile.toFixed(1)}%`;
+
+      chart.setOption({
+        backgroundColor: 'transparent',
+        animationDuration: 500,
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'cross' },
+          formatter: (params) => {
+            const idx = params[0].dataIndex;
+            const d = mergedData[idx];
+            return [
+              `<b>${d.date}</b>`,
+              `收盘价: ${d.close.toFixed(2)}`,
+              `净持仓: ${d.net.toLocaleString()}`,
+              `52周百分位: ${d.percentile.toFixed(1)}%`
+            ].join('<br/>');
+          }
+        },
+        legend: {
+          data: ['COMEX Gold Close', '净多头', '净空头'],
+          textStyle: { color: '#cbd5e1' }
+        },
+        grid: { left: 60, right: 70, top: 56, bottom: 90 },
+        xAxis: {
+          type: 'category',
+          data: x,
+          axisLabel: { color: '#94a3b8' },
+          axisLine: { lineStyle: { color: '#475569' } }
+        },
+        yAxis: [
+          {
+            type: 'value',
+            name: '价格',
+            scale: true,
+            axisLabel: { color: '#fcd34d' },
+            splitLine: { lineStyle: { color: 'rgba(148,163,184,0.15)' } }
+          },
+          {
+            type: 'value',
+            name: '净持仓',
+            axisLabel: { color: '#93c5fd' },
+            splitLine: { show: false }
+          }
+        ],
+        dataZoom: [
+          { type: 'inside', start: 0, end: 100 },
+          { type: 'slider', start: 0, end: 100, height: 20, bottom: 22 }
+        ],
+        series: [
+          {
+            name: 'COMEX Gold Close',
+            type: 'line',
+            smooth: true,
+            symbol: 'none',
+            lineStyle: { color: '#f59e0b', width: 2 },
+            yAxisIndex: 0,
+            data: price,
+            markPoint: {
+              symbolSize: 40,
+              data: [...overboughtMarks, ...oversoldMarks]
+            }
+          },
+          {
+            name: '净多头',
+            type: 'bar',
+            yAxisIndex: 1,
+            data: netLong,
+            itemStyle: { color: 'rgba(239,68,68,0.85)' }
+          },
+          {
+            name: '净空头',
+            type: 'bar',
+            yAxisIndex: 1,
+            data: netShort,
+            itemStyle: { color: 'rgba(34,197,94,0.85)' }
+          }
+        ]
+      });
+    }
+
+    function mergeAndCompute(cftcRows, priceRows) {
+      const cftcHeaders = Object.keys(cftcRows[0] || {});
+      const priceHeaders = Object.keys(priceRows[0] || {});
+
+      const cDate = pickColumn(cftcHeaders, [/^date$/i, /日期/, /as\s*of/i, /report/i]);
+      const cLong = pickColumn(cftcHeaders, [/non.?comm.*long/i, /非商业.*多/, /money\s*manager.*long/i, /long/i]);
+      const cShort = pickColumn(cftcHeaders, [/non.?comm.*short/i, /非商业.*空/, /money\s*manager.*short/i, /short/i]);
+
+      const pDate = pickColumn(priceHeaders, [/^date$/i, /日期/, /time/i]);
+      const pClose = pickColumn(priceHeaders, [/close/i, /收盘/, /settle/i, /price/i]);
+
+      if (!cDate || !cLong || !cShort || !pDate || !pClose) {
+        throw new Error(`列识别失败，请检查文件表头。\nCFTC识别: date=${cDate}, long=${cLong}, short=${cShort}\nPrice识别: date=${pDate}, close=${pClose}`);
+      }
+
+      const cftcMap = new Map();
+      cftcRows.forEach((r) => {
+        const d = toDateKey(r[cDate]);
+        const long = toNumber(r[cLong]);
+        const short = toNumber(r[cShort]);
+        if (!d || long == null || short == null) return;
+        cftcMap.set(d, { long, short, net: long - short });
+      });
+
+      const priceMap = new Map();
+      priceRows.forEach((r) => {
+        const d = toDateKey(r[pDate]);
+        const close = toNumber(r[pClose]);
+        if (!d || close == null) return;
+        priceMap.set(d, close);
+      });
+
+      const sharedDates = [...cftcMap.keys()].filter((d) => priceMap.has(d)).sort();
+      const result = sharedDates.map((d) => ({
+        date: d,
+        close: priceMap.get(d),
+        long: cftcMap.get(d).long,
+        short: cftcMap.get(d).short,
+        net: cftcMap.get(d).net,
+        percentile: null
+      }));
+
+      for (let i = 0; i < result.length; i += 1) {
+        const start = Math.max(0, i - 51);
+        const windowVals = result.slice(start, i + 1).map((x) => x.net);
+        result[i].percentile = computePercentile(windowVals, result[i].net);
+      }
+
+      return result;
+    }
+
+    loadBtn.addEventListener('click', async () => {
+      try {
+        if (!cftcInput.files[0] || !priceInput.files[0]) {
+          alert('请先上传两个文件。');
+          return;
+        }
+        statusEl.textContent = '正在读取并计算...';
+        const [cftcRows, priceRows] = await Promise.all([
+          readSheet(cftcInput.files[0]),
+          readSheet(priceInput.files[0])
+        ]);
+
+        mergedData = mergeAndCompute(cftcRows, priceRows);
+        if (!mergedData.length) {
+          throw new Error('未找到可匹配的日期，请确认两个文件日期字段格式一致。');
+        }
+
+        progress.value = 100;
+        render(mergedData.length - 1);
+      } catch (err) {
+        statusEl.textContent = '加载失败';
+        alert(err.message || String(err));
+      }
+    });
+
+    progress.addEventListener('input', () => {
+      if (!mergedData.length) return;
+      const idx = Math.max(0, Math.min(mergedData.length - 1, Math.floor((progress.value / 100) * (mergedData.length - 1))));
+      render(idx);
+    });
+
+    playBtn.addEventListener('click', () => {
+      if (!mergedData.length) return;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+        playBtn.textContent = '▶ 播放';
+        return;
+      }
+
+      playBtn.textContent = '⏸ 暂停';
+      let idx = Math.max(0, Math.floor((progress.value / 100) * (mergedData.length - 1)));
+      timer = setInterval(() => {
+        idx += 1;
+        if (idx >= mergedData.length) {
+          clearInterval(timer);
+          timer = null;
+          playBtn.textContent = '▶ 播放';
+          return;
+        }
+        progress.value = ((idx + 1) / mergedData.length) * 100;
+        render(idx);
+      }, 180);
+    });
+
+    window.addEventListener('resize', () => chart.resize());
+  </script>
+</body>
+</html>
